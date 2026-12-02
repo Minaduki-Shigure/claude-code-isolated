@@ -6,7 +6,8 @@ name=${2:?Usage: scan.sh IMAGE OUTPUT_BASENAME}
 scanner=ghcr.io/aquasecurity/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969
 mkdir -p dist
 report="dist/vulnerabilities-$name.json"
-rm -f -- "$report"
+decision="dist/gate-$name.json"
+rm -f -- "$report" "$decision"
 
 # Registry/token requests can time out before the scanner starts. Retry only
 # acquisition of this exact pinned image; scanning and the security gate must
@@ -44,6 +45,7 @@ docker run --rm --pull never \
 test -s "$report"
 jq '[.Results[]?.Vulnerabilities[]?] | group_by(.Severity) | map({severity: .[0].Severity, count: length})' \
     "$report"
-jq -e '[.Results[]?.Vulnerabilities[]?
-    | select((.Severity == "CRITICAL" or .Severity == "HIGH") and (.FixedVersion // "") != "")]
-    | length == 0' "$report"
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+gate_args=(--image "$image" --report "$report" --output "$decision")
+if [[ -n "${3:-}" ]]; then gate_args+=(--integration "$3"); fi
+python3 "$script_dir/vulnerability_gate.py" "${gate_args[@]}"

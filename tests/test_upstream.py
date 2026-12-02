@@ -2,11 +2,13 @@ import copy
 import contextlib
 import importlib.util
 import io
+import hashlib
 import json
 from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location(
     "upstream", Path(__file__).resolve().parents[1] / "scripts" / "upstream.py"
@@ -82,6 +84,17 @@ class ReleaseInputsTests(unittest.TestCase):
 
 
 class NpmSecurityPatchTests(unittest.TestCase):
+    def setUp(self):
+        self.tar_source = "class UnpackSync extends Unpack {\n    sync = true;\n}\n"
+        fixed = self.tar_source.replace("    sync = true;\n", "    sync = true;\n"
+            "    // Backport of upstream 73b352e: synchronous work never increments PENDING.\n"
+            "    [UNPEND]() { }\n")
+        hashes = (hashlib.sha256(self.tar_source.encode()).hexdigest(),
+                  hashlib.sha256(fixed.encode()).hexdigest())
+        mock = patch.object(upstream, "TAR_BACKPORT_FILES", {p: hashes for p in upstream.TAR_BACKPORT_FILES})
+        mock.start()
+        self.addCleanup(mock.stop)
+
     def test_tarball_cannot_write_outside_package_or_create_links(self):
         for name, kind in (("package/../../escape", tarfile.REGTYPE),
                            ("package/link", tarfile.SYMTYPE)):
@@ -101,7 +114,7 @@ class NpmSecurityPatchTests(unittest.TestCase):
             current, patch = npm / "node_modules" / name, patches / name
             current.mkdir(parents=True)
             patch.mkdir(parents=True)
-            version = asset["version"] if newer else {"brace-expansion": "5.0.9", "undici": "6.28.1"}[name]
+            version = asset["version"] if newer else {"brace-expansion": "5.0.9", "undici": "6.28.1", "tar": "7.5.22"}[name]
             if newer:
                 version = ".".join(version.split(".")[:2] + ["999"])
             metadata = {"name": name, "version": version}
@@ -110,6 +123,11 @@ class NpmSecurityPatchTests(unittest.TestCase):
             if wrong_deps:
                 metadata["dependencies"] = {"unexpected": "^1"}
             (patch / "package.json").write_text(json.dumps(metadata))
+            if name == "tar":
+                for rel in upstream.TAR_BACKPORT_FILES:
+                    path = patch / rel
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(self.tar_source)
         return npm, patches
 
     def test_patches_installed_versions_and_lock_metadata_together(self):
@@ -118,6 +136,7 @@ class NpmSecurityPatchTests(unittest.TestCase):
             lock = {"lockfileVersion": 3, "packages": {
                 "node_modules/brace-expansion": {"version": "5.0.9"},
                 "node_modules/undici": {"version": "6.28.1"},
+                "node_modules/tar": {"version": "7.5.22"},
             }}
             path = npm / "package-lock.json"
             path.write_text(json.dumps(lock))
@@ -130,6 +149,17 @@ class NpmSecurityPatchTests(unittest.TestCase):
                 entry = lock["packages"]["node_modules/" + name]
                 self.assertEqual(entry["version"], asset["version"])
                 self.assertEqual(entry["integrity"], asset["integrity"])
+            for rel, hashes in upstream.TAR_BACKPORT_FILES.items():
+                self.assertEqual(upstream.sha256(npm / "node_modules/tar" / rel), hashes[1])
+
+    def test_tar_backport_rejects_changed_files_before_writing_either_module(self):
+        with tempfile.TemporaryDirectory() as temp:
+            _, patches = self.tree(Path(temp))
+            root = patches / "tar"
+            (root / "dist/esm/unpack.js").write_text("unexpected package contents")
+            with self.assertRaisesRegex(ValueError, "Unexpected tar backport input"):
+                upstream.apply_tar_backport(root)
+            self.assertEqual((root / "dist/commonjs/unpack.js").read_text(), self.tar_source)
 
     def test_newer_dependencies_are_never_downgraded(self):
         with tempfile.TemporaryDirectory() as temp:

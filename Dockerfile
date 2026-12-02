@@ -50,8 +50,9 @@ RUN test -n "$BUILD_DATE" \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o node -g node /workspace /var/lib/claude-preferences \
     && install -d -m 0755 /opt/claude-isolation /etc/claude-code
-# Repair only the two confirmed vulnerable npm dependencies, keeping the same
-# major versions. No install hooks or network access during patch application.
+# Repair confirmed npm dependencies within their existing major versions,
+# including a hash-verified tar 7 compatibility backport. No install hooks or
+# network access during patch application.
 COPY dist/npm-patches/ /tmp/npm-patches/
 COPY scripts/upstream.py /tmp/build-upstream.py
 RUN --network=none mkdir -p /usr/local/share/claude-isolation \

@@ -172,9 +172,10 @@ jobs:
         if: ${{ !cancelled() && steps.runtime.outputs.digest != '' }}
         env:
           DIGEST: ${{ steps.runtime.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
         run: |
           docker pull "$RUNTIME_IMAGE@$DIGEST"
-          bash scripts/scan.sh "$RUNTIME_IMAGE@$DIGEST" runtime
+          bash scripts/scan.sh "$RUNTIME_IMAGE@$DIGEST" runtime "dist/integration-$ARCH.json"
       - name: Scan gateway and gate fixable critical/high issues
         if: ${{ !cancelled() && steps.gateway.outputs.digest != '' }}
         env:
@@ -199,6 +200,7 @@ jobs:
             dist/gateway-*.txt
             dist/integration-*.json
             dist/vulnerabilities-*.json
+            dist/gate-*.json
           if-no-files-found: warn
           retention-days: 90
 

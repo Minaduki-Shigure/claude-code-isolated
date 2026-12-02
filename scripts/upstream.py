@@ -26,7 +26,7 @@ TARGETS = {"amd64": "linux-x64", "arm64": "linux-arm64"}
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+\Z")
 CHECKSUM = re.compile(r"[0-9a-f]{64}\Z")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
-# Node 24's bundled npm (including npm 12.2.0) still ships these vulnerable
+# Node 24's bundled npm still ships these vulnerable
 # transitive dependencies. Same-major official patch releases, pinned by npm SRI:
 # CVE-2026-102276/102278, CVE-2026-19534 and CVE-2026-109869.
 # Remove after upstream npm catches up.
@@ -41,7 +41,50 @@ NPM_SECURITY_PATCHES = {
         "url": "https://registry.npmjs.org/undici/-/undici-6.29.1.tgz",
         "integrity": "sha512-EvRlUt/QqAEvXdQeRMYUfwOQsfzpDztykrG2owGEE/rBOBoYv9uF39ZzsNDh4lTFHhTr2XOZjKkYgueD12ZmGA==",
     },
+    "tar": {
+        "version": "7.5.24",
+        "url": "https://registry.npmjs.org/tar/-/tar-7.5.24.tgz",
+        "integrity": "sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==",
+    },
 }
+
+# npm still needs tar 7's stream API; tar 8 is incompatible. Backport only the
+# UnpackSync UNPEND fix from this upstream commit, verifying both module builds.
+TAR_BACKPORT_CVE = "CVE-2026-140252"
+TAR_BACKPORT_UPSTREAM = "https://github.com/isaacs/node-tar/commit/73b352e0010d6c99794ea7374800816a46d3bdb2"
+TAR_BACKPORT_FILES = {
+    "dist/commonjs/unpack.js": (
+        "03515ed98f5df6ec0f23177b7016274f8cdc91b038d0dcd036f438a70e614eed",
+        "78bc54312e9bef9bd0192bc71809299d276fb470f0eb5b4ad4c88da220b77402",
+    ),
+    "dist/esm/unpack.js": (
+        "d95795464b13cfa4b5a9da8497d189ca946749951b73b22f4d017c4eace7dfbe",
+        "b1a97a37698abffef73e4de294c412f07f0253237c61a257fcc22d9757f2c257",
+    ),
+}
+
+
+def apply_tar_backport(root):
+    if json.loads((root / "package.json").read_text())["version"] != "7.5.24":
+        return None  # Never alter an unreviewed newer upstream package.
+    old = "class UnpackSync extends Unpack {\n    sync = true;\n"
+    new = old + "    // Backport of upstream 73b352e: synchronous work never increments PENDING.\n    [UNPEND]() { }\n"
+    replacements = {}
+    for rel, (before, after) in TAR_BACKPORT_FILES.items():
+        path = root / rel
+        if path.is_symlink() or sha256(path) != before:
+            raise ValueError(f"Unexpected tar backport input: {rel}")
+        source = path.read_text()
+        if source.count(old) != 1:
+            raise ValueError(f"Unexpected tar class layout: {rel}")
+        fixed = source.replace(old, new)
+        if hashlib.sha256(fixed.encode()).hexdigest() != after:
+            raise ValueError(f"Unexpected tar backport output: {rel}")
+        replacements[path] = fixed
+    for path, fixed in replacements.items():
+        path.write_text(fixed)
+    return {"cve": TAR_BACKPORT_CVE, "upstream": TAR_BACKPORT_UPSTREAM,
+            "files": {rel: after for rel, (_, after) in TAR_BACKPORT_FILES.items()}}
 
 
 def download(url, destination):
@@ -279,6 +322,9 @@ def apply_npm_patches(npm_root, patch_dir):
         shutil.copytree(patch, target)
         records[name] = {"before": before, "after": asset["version"], "action": "patched",
                          "integrity": asset["integrity"]}
+    backport = apply_tar_backport(npm_root / "node_modules" / "tar")
+    if backport:
+        records["tar"]["backport"] = backport
     print(json.dumps(records, sort_keys=True))
 
 

@@ -519,6 +519,9 @@ def main():
     checks = []
     summary = {"project": project, "runtime_image": args.runtime_image,
                "gateway_image": args.gateway_image, "checks": checks, "passed": False}
+    summary["runtime_image_id"] = command([
+        "docker", "image", "inspect", "--format", "{{.Id}}", args.runtime_image
+    ]).stdout.strip()
     with tempfile.TemporaryDirectory(prefix="claude-isolation-test-") as temporary:
         tmp = Path(temporary)
         workspace = tmp / "workspace"
@@ -706,6 +709,11 @@ else:
                     "node", "-e", (ROOT / "tests/undici_security_probe.cjs").read_text()
                 ]) + ", check=True, timeout=12)\n", "npm-security")
             summary["npm_undici_version"] = npm_security["undici_version"]
+            _, tar_security = probe(
+                "import subprocess\nsubprocess.run(" + repr([
+                    "node", "-e", (ROOT / "tests/npm_tar_probe.cjs").read_text()
+                ]) + ", check=True, timeout=20)\n", "npm-tar")
+            summary["npm_tar_verification"] = tar_security
             probe(MEMORY_POLICY_PROBE, "memory-policy")
             _, result = probe(MODEL_PROBE, "model")
             summary["mock_session_id"] = result.get("session_id")

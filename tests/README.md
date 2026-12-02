@@ -7,6 +7,11 @@ and rejection of scanner errors or fixable HIGH/CRITICAL findings. Only image
 acquisition is retried; scans and the vulnerability gate are not retried. These
 tests do not start containers or access a registry.
 
+The backport gate tests reject missing or mismatched image evidence, changed
+package/module hashes, missing behavioral checks, and other package paths,
+versions or CVEs. They also verify that the raw scan report stays unchanged and
+that an additional fixable HIGH/CRITICAL finding still blocks publication.
+
 Run the integration test against the exact candidate digests published by
 GitHub Actions:
 
@@ -89,6 +94,14 @@ The harness uses the production `compose.yaml` and a temporary override:
     the process, and a following normal fetch succeeds. The probe has bounded
     timeouts, cleans up its listener/connections, and records the installed
     dependency version. It does not contact an external server.
+13. npm's actual bundled tar completes synchronous stream extraction after a
+    missing-hardlink entry reports `TAR_ENTRY_ERROR` (CVE-2026-140252), using both
+    CommonJS and ESM. Normal extraction and offline npm pack/install also pass.
+    The probe records the tar version, package.json hash and both module hashes;
+    integration evidence records the tested Docker image ID. This binds the
+    narrowly scoped backport decision to the scanned candidate. Tests use
+    disposable directories, a private empty npm configuration and disabled
+    package lifecycle scripts, with bounded timeouts and cleanup.
 
 Go's `net/http` parser canonicalizes a plain HTTP absolute-form request's Host
 from its request-target before handing it to the gateway. For a conflicting raw
