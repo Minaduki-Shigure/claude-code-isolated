@@ -1,119 +1,251 @@
 'use strict';
-// Exercise npm's bundled tar and offline package installation in disposable paths.
+// Exercise the public package entry point and npm's real consumers offline.
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const zlib = require('node:zlib');
+const { spawn } = require('node:child_process');
 const { createRequire } = require('node:module');
-const { pathToFileURL } = require('node:url');
 
 const npmRoot = path.resolve(process.argv[2] || '/usr/local/lib/node_modules/npm');
-const tarRoot = path.join(npmRoot, 'node_modules/tar');
+const npmRequire = createRequire(path.join(npmRoot, 'package.json'));
+const tar = npmRequire('tar');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'npm-tar-probe-'));
-const expires = Date.now() + 15000;
+const children = new Set();
+const sockets = new Set();
+const timers = new Set();
+let server;
+const expires = Date.now() + 45000;
 const deadline = setTimeout(() => {
-  console.error('npm tar probe exceeded 15 seconds');
+  console.error('npm tar probe exceeded 45 seconds');
+  for (const child of children) child.kill('SIGKILL');
+  for (const socket of sockets) socket.destroy();
+  if (server) server.close();
   fs.rmSync(root, { recursive: true, force: true });
   process.exit(2);
-}, 15000);
+}, 45000);
+const hash = (data, algorithm = 'sha256', encoding = 'hex') =>
+  crypto.createHash(algorithm).update(data).digest(encoding);
+const sri = data => 'sha512-' + hash(data, 'sha512', 'base64');
+const json = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+const mkdir = name => {
+  const directory = path.join(root, name);
+  fs.mkdirSync(directory, { recursive: true });
+  return directory;
+};
 
-function archive (tar, entry, content = Buffer.alloc(0)) {
-  const header = Buffer.alloc(512);
-  new tar.Header({ mode: 0o644, size: content.length, ...entry }).encode(header, 0);
-  const padding = Buffer.alloc((512 - content.length % 512) % 512);
-  return Buffer.concat([header, content, padding, Buffer.alloc(1024)]);
-}
-
-async function extract (tar, cwd, input) {
-  const unpack = tar.x({ sync: true, cwd });
-  const warnings = [];
-  unpack.on('warn', code => warnings.push(code));
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('sync extraction did not complete within 500ms')), 500);
-    const done = error => {
-      clearTimeout(timer);
-      if (error) reject(error); else resolve();
-    };
-    unpack.once('end', () => done());
-    unpack.once('finish', () => done());
-    unpack.once('error', done);
-    try { unpack.end(input); } catch (error) { done(error); }
-  });
-  return warnings;
+function archive (entries) {
+  const chunks = [];
+  for (const entry of entries) {
+    const content = Buffer.from(entry.content || '');
+    const header = Buffer.alloc(512);
+    new tar.Header({ mode: 0o644, size: content.length, ...entry }).encode(header, 0);
+    chunks.push(header, content, Buffer.alloc((512 - content.length % 512) % 512));
+  }
+  return Buffer.concat([...chunks, Buffer.alloc(1024)]);
 }
 
 async function main () {
   const checks = [];
-  const implementations = {
-    cjs: require(path.join(tarRoot, 'dist/commonjs/index.js')),
-    esm: await import(pathToFileURL(path.join(tarRoot, 'dist/esm/index.js')).href)
-  };
-  for (const [name, tar] of Object.entries(implementations)) {
-    const cwd = path.join(root, name);
-    fs.mkdirSync(cwd);
-    const warnings = await extract(tar, cwd,
-      archive(tar, { path: 'missing-link', type: 'Link', linkpath: 'absent-target' }));
-    assert.ok(warnings.includes('TAR_ENTRY_ERROR'), 'missing hardlink must report its entry error');
-    assert.equal(fs.existsSync(path.join(cwd, 'missing-link')), false);
-    checks.push(`npm-tar-${name}-error-stream-completes`);
-    const body = Buffer.from('ordinary extraction still works\n');
-    await extract(tar, cwd, archive(tar, { path: 'ordinary.txt', type: 'File' }, body));
-    assert.deepEqual(fs.readFileSync(path.join(cwd, 'ordinary.txt')), body);
-    checks.push(`npm-tar-${name}-normal-extraction`);
-  }
+  const resolved = npmRequire.resolve('tar');
+  assert.ok(resolved.startsWith(npmRoot + path.sep));
+  assert.equal(npmRequire('tar/package.json').version, '8.1.3');
+  assert.equal(path.relative(npmRoot, resolved), 'node_modules/tar/dist/commonjs/server/index.min.js');
+  checks.push('npm-tar-public-default-entry');
 
-  const packageDir = path.join(root, 'package');
-  const consumerDir = path.join(root, 'consumer');
-  const homeDir = path.join(root, 'home');
-  for (const directory of [packageDir, consumerDir, homeDir]) fs.mkdirSync(directory);
+  const normal = mkdir('normal');
+  const body = 'ordinary extraction still works\n';
+  const ordinary = archive([{ path: 'ordinary.txt', type: 'File', content: body }]);
+  await tar.extract({ input: ordinary, cwd: normal });
+  assert.equal(fs.readFileSync(path.join(normal, 'ordinary.txt'), 'utf8'), body);
+  const syncDir = mkdir('sync');
+  const warnings = [];
+  tar.extractSync({ input: archive([{ path: 'missing-link', type: 'Link', linkpath: 'absent' }]),
+    cwd: syncDir, onwarn: code => warnings.push(code) });
+  assert.ok(warnings.includes('TAR_ENTRY_ERROR'));
+  tar.extractSync({ input: ordinary, cwd: syncDir });
+  assert.equal(fs.readFileSync(path.join(syncDir, 'ordinary.txt'), 'utf8'), body);
+  checks.push('npm-tar-default-extraction-and-error-completion');
+
+  // Both link entries remain within this disposable fixture. The second link
+  // must be rejected because the first changes how its parent traversal resolves.
+  const safe = mkdir('safe');
+  const linkWarnings = [];
+  await tar.extract({ cwd: safe, onwarn: code => linkWarnings.push(code), input: archive([
+    { path: 'inside', type: 'SymbolicLink', linkpath: '.' },
+    { path: 'escape', type: 'SymbolicLink', linkpath: 'inside/../outside' },
+  ]) });
+  assert.ok(linkWarnings.length > 0, 'escaping symlink should report a warning');
+  assert.equal(fs.existsSync(path.join(safe, 'escape')), false);
+  assert.throws(() => fs.lstatSync(path.join(safe, 'escape')), { code: 'ENOENT' });
+  checks.push('npm-tar-symlink-chain-contained');
+
+  const packageDir = mkdir('package');
+  const consumer = mkdir('consumer');
+  const home = mkdir('home');
+  const cache = mkdir('cache');
   const userconfig = path.join(root, 'user.npmrc');
   const globalconfig = path.join(root, 'global.npmrc');
   fs.writeFileSync(userconfig, '');
   fs.writeFileSync(globalconfig, '');
-  fs.writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify({
-    name: 'claude-isolation-npm-probe', version: '1.0.0', main: 'index.js',
-    scripts: { install: 'node -e "require(\'fs\').writeFileSync(\'script-ran\',\'unexpected\')"' }
-  }));
-  fs.writeFileSync(path.join(packageDir, 'index.js'), 'module.exports = "offline-install-ok";\n');
-  fs.writeFileSync(path.join(consumerDir, 'package.json'), '{"name":"npm-probe-consumer","version":"1.0.0","private":true}');
   const environment = {
-    PATH: path.dirname(process.execPath) + ':/usr/bin:/bin',
-    HOME: homeDir, TMPDIR: root, LANG: 'C.UTF-8',
-    npm_config_cache: path.join(root, 'cache'),
-    npm_config_userconfig: userconfig, npm_config_globalconfig: globalconfig,
-    npm_config_registry: 'http://127.0.0.1:9',
-    npm_config_update_notifier: 'false'
+    PATH: path.dirname(process.execPath) + ':/usr/bin:/bin', HOME: home, TMPDIR: root,
+    LANG: 'C.UTF-8', npm_config_cache: cache, npm_config_userconfig: userconfig,
+    npm_config_globalconfig: globalconfig, npm_config_registry: 'http://127.0.0.1:9',
+    npm_config_update_notifier: 'false', npm_config_fetch_retries: '0',
   };
-  function npm (cwd, args) {
-    const timeout = Math.min(5000, expires - Date.now());
+  async function run (script, cwd, args, extra = {}, expected = 0) {
+    const timeout = Math.min(8000, expires - Date.now());
     assert.ok(timeout > 0, 'probe time budget exhausted');
-    const result = spawnSync(process.execPath, [path.join(npmRoot, 'bin/npm-cli.js'), ...args,
-      '--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--update-notifier=false'],
-    { cwd, env: environment, encoding: 'utf8', timeout });
-    if (result.error) throw result.error;
-    assert.equal(result.status, 0, result.stderr);
-    return result.stdout;
+    return new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [script, ...args], {
+        cwd, env: { ...environment, ...extra }, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      children.add(child);
+      let stdout = '', stderr = '';
+      const timer = setTimeout(() => child.kill('SIGKILL'), timeout);
+      child.stdout.on('data', data => { stdout += data; });
+      child.stderr.on('data', data => { stderr += data; });
+      child.on('error', reject);
+      child.on('close', (status, signal) => {
+        clearTimeout(timer);
+        children.delete(child);
+        try {
+          assert.equal(signal, null, `command timed out: ${args.join(' ')}`);
+          if (expected === 0) assert.equal(status, 0, stderr);
+          else assert.notEqual(status, 0, 'invalid checksum must fail');
+          resolve({ stdout, stderr });
+        } catch (error) { reject(error); }
+      });
+    });
   }
-  const packed = JSON.parse(npm(packageDir, ['pack', '--json']));
+  const npm = (cwd, args) => run(path.join(npmRoot, 'bin/npm-cli.js'), cwd,
+    ['--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--update-notifier=false', ...args]);
+  const manifest = {
+    name: 'claude-isolation-npm-probe', version: '1.0.0', main: 'index.js',
+    bin: { 'isolation-probe-bin': 'bin.js' },
+    scripts: { install: 'node -e "require(\'fs\').writeFileSync(\'script-ran\',\'unexpected\')"' },
+  };
+  fs.writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify(manifest));
+  fs.writeFileSync(path.join(packageDir, 'index.js'), 'module.exports = "offline-install-ok";\n');
+  // npm pack must make declared bins executable even if the source is not.
+  fs.writeFileSync(path.join(packageDir, 'bin.js'), '#!/usr/bin/env node\nconsole.log("offline-bin-ok");\n', { mode: 0o644 });
+  fs.writeFileSync(path.join(consumer, 'package.json'), '{"name":"npm-probe-consumer","version":"1.0.0","private":true}');
+  const packed = JSON.parse((await npm(packageDir, ['pack', '--json'])).stdout);
   assert.equal(packed.length, 1);
+  assert.ok(packed[0].files.some(file => file.path === 'index.js'));
+  assert.ok(packed[0].files.some(file => file.path === 'bin.js' && (file.mode & 0o111)));
   assert.equal(path.basename(packed[0].filename), packed[0].filename);
   const tarball = path.join(packageDir, packed[0].filename);
-  assert.ok(fs.statSync(tarball).size > 0);
-  npm(consumerDir, ['install', tarball, '--package-lock=false']);
-  const consumerRequire = createRequire(path.join(consumerDir, 'package.json'));
-  assert.equal(consumerRequire('claude-isolation-npm-probe'), 'offline-install-ok');
-  assert.equal(fs.existsSync(path.join(consumerDir, 'node_modules/claude-isolation-npm-probe/script-ran')), false);
-  checks.push('npm-offline-pack-install');
+  checks.push('npm-offline-pack-contents-and-bin-mode');
+  await npm(consumer, ['install', tarball]);
+  const installed = path.join(consumer, 'node_modules', manifest.name);
+  assert.equal(createRequire(path.join(consumer, 'package.json'))(manifest.name), 'offline-install-ok');
+  assert.equal(fs.existsSync(path.join(installed, 'script-ran')), false);
+  assert.equal(json(path.join(consumer, 'package-lock.json')).packages['node_modules/' + manifest.name].version, '1.0.0');
+  checks.push('npm-offline-install-lockfile-and-no-lifecycle');
+  await npm(consumer, ['ci']);
+  assert.equal(fs.readFileSync(path.join(installed, 'index.js'), 'utf8'), 'module.exports = "offline-install-ok";\n');
+  assert.equal(fs.existsSync(path.join(installed, 'script-ran')), false);
+  const executable = await npm(consumer, ['exec', '--', 'isolation-probe-bin']);
+  assert.ok(executable.stdout.includes('offline-bin-ok'));
+  checks.push('npm-offline-ci-and-exec-bin');
 
-  const hash = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-  const files = Object.fromEntries(['dist/commonjs/unpack.js', 'dist/esm/unpack.js']
-    .map(file => [file, hash(path.join(tarRoot, file))]));
-  return {
-    checks, tar_version: JSON.parse(fs.readFileSync(path.join(tarRoot, 'package.json'), 'utf8')).version,
-    files, package_json_sha256: hash(path.join(tarRoot, 'package.json'))
-  };
+  fs.writeFileSync(path.join(packageDir, 'index.js'), 'module.exports = "updated-package";\n');
+  const diff = await npm(consumer, ['diff', '--diff=' + installed, '--diff=' + packageDir]);
+  assert.ok(diff.stdout.includes('-module.exports = "offline-install-ok";'), diff.stdout);
+  assert.ok(diff.stdout.includes('+module.exports = "updated-package";'), diff.stdout);
+  checks.push('npm-offline-diff-installed-package');
+
+  const rawPackage = archive([
+    { path: 'package/package.json', type: 'File', content: JSON.stringify(manifest) },
+    { path: 'package/index.js', type: 'File', content: 'module.exports = "fixture";\n' },
+  ]);
+  const lateTail = Buffer.alloc(32768, 0x61);
+  const whole = Buffer.concat([rawPackage, lateTail]);
+  const headerArchive = archive([
+    { path: 'node-v24.23.0/include/node/node.h', type: 'File', content: '/* fixture header */\n' },
+    { path: 'node-v24.23.0/include/node/common.gypi', type: 'File', content: '{}' },
+  ]);
+  const headerGzip = zlib.gzipSync(headerArchive);
+  const requests = [];
+  const stageId = '12345678-1234-4234-8234-123456789abc';
+  const stagePath = '/-/stage/' + stageId + '/tarball';
+  function later (callback) {
+    const timer = setTimeout(() => { timers.delete(timer); callback(); }, 60);
+    timers.add(timer);
+  }
+  server = http.createServer((request, response) => {
+    requests.push(request.url);
+    if (request.url === '/good.tgz' || request.url === '/bad.tgz') {
+      response.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' });
+      response.write(rawPackage);
+      later(() => response.end(lateTail));
+    } else if (request.url.endsWith('/node-v24.23.0-headers.tar.gz')) {
+      response.writeHead(200, { 'content-type': 'application/octet-stream' });
+      response.write(headerGzip);
+      later(() => response.end());
+    } else if (request.url.endsWith('/SHASUMS256.txt')) {
+      const checksum = request.url.startsWith('/bad/') ? '0'.repeat(64) : hash(headerGzip);
+      response.end(checksum + '  node-v24.23.0-headers.tar.gz\n');
+    } else if (request.url === stagePath) {
+      response.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'public,max-age=3600' });
+      response.end(fs.readFileSync(tarball));
+    } else { response.writeHead(404); response.end(); }
+  });
+  server.on('connection', socket => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const options = { cache: path.join(cache, '_cacache'), registry: origin, noProxy: '127.0.0.1',
+    ignoreScripts: true, fetchRetries: 0,
+    fetchTimeout: 3000, replaceRegistryHost: 'never' };
+  const pacote = npmRequire('pacote');
+  await pacote.extract(origin + '/good.tgz', mkdir('integrity-good'), { ...options, integrity: sri(whole) });
+  await assert.rejects(pacote.extract(origin + '/bad.tgz', mkdir('integrity-bad'),
+    { ...options, integrity: sri(rawPackage) }), { code: 'EINTEGRITY' });
+  checks.push('npm-pacote-consumes-delayed-tail-and-checks-integrity');
+
+  // Pre-fill only this private cache from the loopback fixture; the real npm
+  // command below remains offline and must not make another HTTP request.
+  const stageResponse = await npmRequire('npm-registry-fetch')(origin + stagePath, options);
+  await stageResponse.arrayBuffer();
+  const requestsBeforeStage = requests.length;
+  const stageDir = mkdir('stage');
+  await npm(stageDir, ['stage', 'download', stageId, '--registry=' + origin, '--json']);
+  assert.equal(requests.length, requestsBeforeStage, 'offline stage should use private cache');
+  const stageFile = path.join(stageDir, `${manifest.name}-${manifest.version}-${stageId}.tgz`);
+  assert.deepEqual(fs.readFileSync(stageFile), fs.readFileSync(tarball));
+  checks.push('npm-offline-stage-download-manifest');
+
+  const gypScript = npmRequire.resolve('node-gyp/bin/node-gyp.js');
+  const localHeaders = path.join(root, 'headers.tar.gz');
+  fs.writeFileSync(localHeaders, headerGzip);
+  await run(gypScript, root, ['install', '--target=24.23.0', '--tarball=' + localHeaders,
+    '--devdir=' + mkdir('headers-local')]);
+  assert.equal(fs.readFileSync(path.join(root, 'headers-local/24.23.0/include/node/node.h'), 'utf8'), '/* fixture header */\n');
+  checks.push('npm-node-gyp-local-headers');
+  await run(gypScript, root, ['install', '--target=24.23.0', '--dist-url=' + origin + '/good',
+    '--devdir=' + mkdir('headers-stream')]);
+  assert.equal(fs.readFileSync(path.join(root, 'headers-stream/24.23.0/include/node/node.h'), 'utf8'), '/* fixture header */\n');
+  const rejected = await run(gypScript, root, ['install', '--target=24.23.0', '--dist-url=' + origin + '/bad',
+    '--devdir=' + mkdir('headers-rejected')], {}, 1);
+  assert.ok(rejected.stderr.includes('not match remote'), rejected.stderr);
+  checks.push('npm-node-gyp-delayed-stream-and-checksum-rejection');
+
+  return { checks, npm_version: json(path.join(npmRoot, 'package.json')).version,
+    tar_version: npmRequire('tar/package.json').version,
+    default_entry: path.relative(npmRoot, resolved),
+    default_entry_sha256: hash(fs.readFileSync(resolved)),
+    package_json_sha256: hash(fs.readFileSync(npmRequire.resolve('tar/package.json'))) };
 }
 
 main().then(result => console.log(JSON.stringify(result))).catch(error => {
@@ -121,5 +253,9 @@ main().then(result => console.log(JSON.stringify(result))).catch(error => {
   process.exitCode = 1;
 }).finally(() => {
   clearTimeout(deadline);
+  for (const timer of timers) clearTimeout(timer);
+  for (const child of children) child.kill('SIGKILL');
+  for (const socket of sockets) socket.destroy();
+  if (server) server.close();
   fs.rmSync(root, { recursive: true, force: true });
 });

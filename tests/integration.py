@@ -712,7 +712,7 @@ else:
             _, tar_security = probe(
                 "import subprocess\nsubprocess.run(" + repr([
                     "node", "-e", (ROOT / "tests/npm_tar_probe.cjs").read_text()
-                ]) + ", check=True, timeout=20)\n", "npm-tar")
+                ]) + ", check=True, timeout=50)\n", "npm-tar")
             summary["npm_tar_verification"] = tar_security
             probe(MEMORY_POLICY_PROBE, "memory-policy")
             _, result = probe(MODEL_PROBE, "model")

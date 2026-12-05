@@ -7,10 +7,10 @@ and rejection of scanner errors or fixable HIGH/CRITICAL findings. Only image
 acquisition is retried; scans and the vulnerability gate are not retried. These
 tests do not start containers or access a registry.
 
-The backport gate tests reject missing or mismatched image evidence, changed
-package/module hashes, missing behavioral checks, and other package paths,
-versions or CVEs. They also verify that the raw scan report stays unchanged and
-that an additional fixable HIGH/CRITICAL finding still blocks publication.
+The gate tests verify that every fixable HIGH/CRITICAL finding blocks release,
+including the CVE previously accepted as a tar backport. Raw reports remain
+unchanged. Migration tests reject changed consumers, mismatched output hashes,
+unreviewed npm versions, symlinks and unknown bundled lockfiles.
 
 Run the integration test against the exact candidate digests published by
 GitHub Actions:
@@ -94,14 +94,15 @@ The harness uses the production `compose.yaml` and a temporary override:
     the process, and a following normal fetch succeeds. The probe has bounded
     timeouts, cleans up its listener/connections, and records the installed
     dependency version. It does not contact an external server.
-13. npm's actual bundled tar completes synchronous stream extraction after a
-    missing-hardlink entry reports `TAR_ENTRY_ERROR` (CVE-2026-140252), using both
-    CommonJS and ESM. Normal extraction and offline npm pack/install also pass.
-    The probe records the tar version, package.json hash and both module hashes;
-    integration evidence records the tested Docker image ID. This binds the
-    narrowly scoped backport decision to the scanned candidate. Tests use
-    disposable directories, a private empty npm configuration and disabled
-    package lifecycle scripts, with bounded timeouts and cleanup.
+13. npm's tar 8 probe uses `createRequire` at the actual npm package and normal
+    public exports, recording the resolved bundled entry point and its hash.
+    It verifies normal extraction/error completion and link containment, then
+    runs real offline pack/install/ci/exec/diff and stage download commands.
+    Package bin permissions and suppressed install lifecycle scripts are checked.
+    Loopback-only fixtures verify that pacote consumes delayed archive tails and
+    rejects an incorrect integrity value. node-gyp checks local header archives,
+    delayed streamed headers and checksum rejection. Temporary home/config/cache
+    paths are private; processes, listeners and directories have bounded cleanup.
 
 Go's `net/http` parser canonicalizes a plain HTTP absolute-form request's Host
 from its request-target before handing it to the gateway. For a conflicting raw

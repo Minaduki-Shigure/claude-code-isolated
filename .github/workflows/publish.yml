@@ -172,10 +172,9 @@ jobs:
         if: ${{ !cancelled() && steps.runtime.outputs.digest != '' }}
         env:
           DIGEST: ${{ steps.runtime.outputs.digest }}
-          ARCH: ${{ matrix.arch }}
         run: |
           docker pull "$RUNTIME_IMAGE@$DIGEST"
-          bash scripts/scan.sh "$RUNTIME_IMAGE@$DIGEST" runtime "dist/integration-$ARCH.json"
+          bash scripts/scan.sh "$RUNTIME_IMAGE@$DIGEST" runtime
       - name: Scan gateway and gate fixable critical/high issues
         if: ${{ !cancelled() && steps.gateway.outputs.digest != '' }}
         env:

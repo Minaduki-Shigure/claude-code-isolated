@@ -277,8 +277,7 @@ Each push to `main`, manual dispatch and daily scheduled run:
 4. Builds native Linux amd64 and arm64 runtime/gateway candidates on GitHub.
 5. Tests both exact candidate digests together with an offline mock API, real
    Claude CLI tool execution, isolation probes and persistence checks.
-6. Scans both candidates and blocks fixable HIGH/CRITICAL vulnerabilities unless
-   the exact installed package has an independently verified backport (below).
+6. Scans both candidates and blocks every fixable HIGH/CRITICAL vulnerability.
 7. Publishes multiarch manifests, provenance and SBOMs; only after all tests and
    scans pass does it promote both `latest` tags.
 
@@ -287,31 +286,38 @@ curl, jq, ripgrep and basic tools. The gateway image has a standard-library Go
 proxy and the small firewall/init dependencies. Model credentials and project
 files are never in the build context.
 
-The Node base's npm bundle currently needs security repairs for
-`brace-expansion` 5.0.12, `undici` 6.29.1 and `tar` 7.5.24. CI downloads their official npm
-tarballs with fixed SHA-512 integrity values and replaces only older versions
-within the same major. Changed dependency requirements or unexpected layouts
-stop the build; newer fixed versions are preserved. Any existing lock metadata
-is updated, and npm/module smoke tests run without network access. The exact
-repair record is saved at `/usr/local/share/claude-isolation/npm-security-repairs.json`.
-Candidate integration tests also exercise the excessive-content-encoding and
-early-close response from CVE-2026-109869 against npm's actual undici copy;
-rejecting the response must not crash the process or break a later normal fetch.
+The Node base's npm bundle currently needs `brace-expansion` 5.0.12,
+`undici` 6.29.1 and `tar` 8.1.3. CI downloads official npm tarballs with pinned
+SHA-512 integrity values. The tar package is installed unchanged, including its
+normal bundled entry points; no vulnerability is exempted from the scan gate.
+Other dependencies retain their same-major, no-downgrade checks.
 
-For tar, 7.5.24 alone does **not** fix CVE-2026-140252. npm still uses tar 7's
-stream API, which tar 8 removes. The build therefore applies the synchronous
-`UNPEND` correction from [upstream commit 73b352e](https://github.com/isaacs/node-tar/commit/73b352e0010d6c99794ea7374800816a46d3bdb2)
-to both CommonJS and ESM modules, checking their exact hashes before and after.
-The package keeps its real 7.5.24 version. Integration tests reproduce the failing
-entry, verify stream completion and normal extraction, and run offline npm pack
-and install against the candidate image's actual bundle.
+npm 11.21.3 still calls tar 7's stream API. The build applies a reviewed local
+migration to eight npm/pacote/libnpmdiff/node-gyp source files and updates their
+tar dependency requirements. It checks every input and output hash before
+writing any consumer file. An unexpected npm version, source layout, bundled
+lockfile or dependency requirement stops the build for review.
+The migration follows the work discussed in
+[npm/cli#10404](https://github.com/npm/cli/issues/10404),
+[pacote#549](https://github.com/npm/pacote/pull/549) and
+[node-gyp#3396](https://github.com/nodejs/node-gyp/pull/3396), with the delayed
+stream-tail correction. Those contributions are not yet merged upstream:
+this is a local compatibility patch, not an official npm release. The exact
+sources, file hashes and installed dependency changes are recorded at
+`/usr/local/share/claude-isolation/npm-security-repairs.json`.
 
-The unchanged `vulnerabilities-*.json` reports may consequently still contain
-this version-based finding. Separate `gate-*.json` reports record it as
-`fixed-by-verified-backport` only for this CVE, version and npm package path, when
-the tested image digest, scan's Docker image ID, package/module hashes and all
-five behavioral checks match. Missing or mismatched evidence and other fixable
-HIGH/CRITICAL findings still block publication. No blanket CVE ignore is used.
+Candidate tests use normal package resolution and actual npm commands. They
+cover pack/install/ci/exec/diff, staged package inspection, bin permissions,
+local and streamed node-gyp headers, and complete-download integrity checks.
+They also retain the undici excessive-content-encoding/early-close regression.
+All inputs are disposable local fixtures; no model key or public registry is
+used by these tests. Complete `vulnerabilities-*.json` and `gate-*.json` reports
+remain available, including distribution findings with no published fix.
+
+The former tar 7 backport exception has been removed. Its test imported the
+unbundled entry point while npm normally loaded `index.min.js`, so that old
+proof did not establish that the default npm consumer was repaired. The new
+checks explicitly exercise and record the default package entry point.
 
 A blocked update leaves the previous tested `latest` usable. Review Actions
 failures; do not weaken the security gate just to obtain a new version.

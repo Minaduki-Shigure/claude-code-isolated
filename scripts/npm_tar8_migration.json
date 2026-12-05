@@ -1,0 +1,115 @@
+{
+  "sources": [
+    "https://github.com/fabenejr/cli/commit/61792df64535787033e87ddc397ac378a20459a2",
+    "https://github.com/npm/pacote/pull/549",
+    "https://github.com/npm/pacote/commit/c8d6f938467e9ead64e68e58a0de114ee3a54219",
+    "https://github.com/nodejs/node-gyp/pull/3396",
+    "https://github.com/nodejs/node-gyp/pull/3396#issuecomment-7355944895"
+  ],
+  "files": {
+    "lib/utils/tar.js": {
+      "before_sha256": "6d53ea7bf72553d9b96ab41eb2cbe7f2012ad786798f9f850dde9a1618e74fff",
+      "after_sha256": "4820e4daeee74c8462aebd2e5f2079fe083fe805b87d1eb228747707039eb792",
+      "replacements": [
+        {
+          "old": "  const stream = tar.t({\n    onentry (entry) {",
+          "new": "  await tar.list({\n    input: tarball,\n    onEntry (entry) {"
+        },
+        {
+          "old": "  stream.end(tarball)\n",
+          "new": ""
+        }
+      ]
+    },
+    "lib/commands/stage/download.js": {
+      "before_sha256": "2db24308b3221cb1a0260c654961727c648c4490d8910c0c10c1f4c24e0546c5",
+      "after_sha256": "919b41c34bc3fa74c69c22b1377976f91e754be06d3b51631bfb8a2b50e764f4",
+      "replacements": [
+        {
+          "old": "    const stream = tar.t({\n      onentry (entry) {\n        if (entry.path === 'package/package.json') {\n          const chunks = []\n          entry.on('data', c => chunks.push(c))\n          entry.on('end', () => {\n            manifestJson = JSON.parse(Buffer.concat(chunks).toString())\n          })\n        } else {\n          entry.resume()\n        }\n      },\n    })\n    // node-tar uses Minipass which processes synchronously on .end()\n    stream.end(tarballData)\n",
+          "new": "    await tar.list({\n      input: tarballData,\n      filter: path => path === 'package/package.json',\n      async onEntry (entry) {\n        manifestJson = JSON.parse(await entry.text())\n      },\n    })\n"
+        }
+      ]
+    },
+    "node_modules/libnpmdiff/lib/tarball.js": {
+      "before_sha256": "ff15dbdd5bacdeff5500c6ef220808958e59a04af45e39d584c21743a53b9ea0",
+      "after_sha256": "9f562a71a80b78b51ffcdf6b4cae1c2fe1d16f7b1a6346d36f70eacae942f704",
+      "replacements": [
+        {
+          "old": "      tar.c(tarCreateOptions(manifest), files).concat()\n    )",
+          "new": "      new Response(tar.create(tarCreateOptions(manifest), files)).arrayBuffer()\n    )\n    .then(data => Buffer.from(data))"
+        }
+      ]
+    },
+    "node_modules/libnpmdiff/lib/untar.js": {
+      "before_sha256": "945beeab5e36f3f0097570fb52767e51b1dd0fb5b214c32ac3028f71ea37a9f2",
+      "after_sha256": "827483042167af3e5bc5a23965356785c0c402e7f6c1f9a22205d2444a74d852",
+      "replacements": [
+        {
+          "old": "const untar = ({ files, refs }, { filterFiles, item, prefix }) => {\n  tar.list({",
+          "new": "const untar = ({ files, refs }, { filterFiles, item, prefix }) =>\n  tar.list({\n    input: item,"
+        },
+        {
+          "old": "      if (\n        entry.type === 'File' &&\n        (fileMatch() || folderMatch())\n      ) {\n        const key = path.replace(/^[^/]+\\/?/, '')\n        files.add(key)\n\n        // should skip reading file when using --name-only option\n        let content\n        try {\n          content = entry.concat()\n        } catch (e) {\n          /* istanbul ignore next */\n          throw Object.assign(\n            new Error('failed to read files'),\n            { code: 'EDIFFUNTAR' }\n          )\n        }\n\n        refs.set(`${prefix}${key}`, {\n          content,\n          mode: `100${entry.mode.toString(8)}`,\n        })\n        return true\n      }\n    },\n  })\n    .on('error', /* istanbul ignore next */ e => {\n      throw e\n    })\n    .end(item)\n}\n",
+          "new": "      return entry.type === 'File' && (fileMatch() || folderMatch())\n    },\n    // tar 8 awaits this callback; consume the body before the next entry.\n    onEntry: async entry => {\n      const key = entry.path.replace(/^[^/]+\\/?/, '')\n      files.add(key)\n      refs.set(`${prefix}${key}`, {\n        // entry.text() drops a byte order mark, changing diff output.\n        content: Buffer.from(await entry.bytes()).toString('utf8'),\n        mode: `100${entry.mode.toString(8)}`,\n      })\n    },\n  })\n"
+        },
+        {
+          "old": "    untar({",
+          "new": "    await untar({"
+        },
+        {
+          "old": "  // await to read all content from included files\n  // TODO this feels like it could be one in one pass instead of three (values, map, forEach)\n  const allRefs = [...refs.values()]\n  const contents = await Promise.all(allRefs.map(async ref => ref.content))\n\n  contents.forEach((content, index) => {\n    allRefs[index].content = content.toString('utf8')\n  })\n\n",
+          "new": ""
+        }
+      ]
+    },
+    "node_modules/pacote/lib/fetcher.js": {
+      "before_sha256": "97dbf9a402ad3329c517aa35928da4c115a2e3a77b51f513729a8e253ee1144a",
+      "after_sha256": "f6709861d09f9088d215218603e4683366037fa1a9d359589edf7b5fcde49d44",
+      "replacements": [
+        {
+          "old": "  #extract (dest, tarball) {\n    const extractor = tar.x(this.#tarxOptions({ cwd: dest }))\n    const p = new Promise((resolve, reject) => {\n      extractor.on('end', () => {\n        resolve({\n          resolved: this.resolved,\n          integrity: this.integrity && String(this.integrity),\n          from: this.from,\n        })\n      })\n\n      extractor.on('error', er => {\n        log.warn('tar', er.message)\n        log.silly('tar', er)\n        reject(er)\n      })\n\n      tarball.on('error', er => reject(er))\n    })\n\n    tarball.pipe(extractor)\n    return p\n  }\n",
+          "new": "  async #extract (dest, tarball) {\n    // Keep stream failures observable between async reads, and distinguish\n    // them from tar failures for pacote's existing logging/retry behavior.\n    let tarballError\n    const failed = new Promise((_resolve, reject) => {\n      tarball.on('error', er => {\n        tarballError = er\n        reject(er)\n      })\n    })\n    const extracted = tar.extract({\n      ...this.#tarxOptions({ cwd: dest }),\n      input: tarball,\n    }).catch(er => {\n      if (!tarballError) {\n        log.warn('tar', er.message)\n        log.silly('tar', er)\n      }\n      throw er\n    })\n    await Promise.race([extracted, failed])\n    // tar stops at the archive terminator. Read every remaining input byte\n    // so ssri verifies the full download and cacache receives all of it.\n    // A new iterator resumes each read even if tar left a pending read;\n    // resume() alone can leave the stream paused on delayed trailing data.\n    const drained = (async () => {\n      const chunks = tarball[Symbol.asyncIterator]()\n      while (!(await chunks.next()).done) {\n        // Draining is required even though no more tar entries are read.\n      }\n    })()\n    await Promise.race([drained, failed])\n    return {\n      resolved: this.resolved,\n      integrity: this.integrity && String(this.integrity),\n      from: this.from,\n    }\n  }\n"
+        },
+        {
+          "old": "      noChmod: true,\n",
+          "new": ""
+        }
+      ]
+    },
+    "node_modules/pacote/lib/dir.js": {
+      "before_sha256": "185f5bc3ec548b1a6adfe963e4ed2275159e3654b6ca0d136a45671bf642c0df",
+      "after_sha256": "3cadb11425ec06dcc805364c956e2d015fb3cea6d97606f79555b2d8495b831d",
+      "replacements": [
+        {
+          "old": "const { resolve } = require('node:path')\n",
+          "new": "const { resolve } = require('node:path')\nconst { once } = require('node:events')\n"
+        },
+        {
+          "old": "      .then(files => tar.c(tarCreateOptions(this.package), files)\n        .on('error', er => stream.emit('error', er)).pipe(stream))",
+          "new": "      .then(async files => {\n        // Copy the web stream to pacote's Minipass API with backpressure.\n        for await (const chunk of tar.create(tarCreateOptions(this.package), files)) {\n          if (!stream.write(chunk)) {\n            try {\n              await once(stream, 'drain')\n            } catch {\n              // The downstream already emitted its error; do not emit twice.\n              return\n            }\n          }\n        }\n        return stream.end()\n      })"
+        }
+      ]
+    },
+    "node_modules/pacote/lib/util/tar-create-options.js": {
+      "before_sha256": "87c387d44fea5d1aaef41decd6896e19c45a8a8dfd560334777db2f2cf02a840",
+      "after_sha256": "0a82d45e9c208d4d62501b3a2da19fbd39e9902698a7dc101daf73f315a4ebdd",
+      "replacements": [
+        {
+          "old": "    return true\n  },\n\n  // Provide",
+          "new": "    return true\n  },\n  // tar 8 can give filter a copy of the stat; set the entry mode as well.\n  onWriteEntry: entry => {\n    if (isPackageBin(manifest, entry.path)) {\n      entry.mode |= 0o111\n    }\n  },\n\n  // Provide"
+        }
+      ]
+    },
+    "node_modules/node-gyp/lib/install.js": {
+      "before_sha256": "f0a0017fec48692a8eb8922b6eaff8d12f4a4eb1af4e42f23efa3e8797dff2c3",
+      "after_sha256": "fcdba67df0a29ccce020bd9232265a276eab3322da3bc63c830b073c64672595",
+      "replacements": [
+        {
+          "old": "              tar.extract({\n                strip: 1,\n                cwd: tarExtractDir,\n                filter: isValid,\n                onwarn\n              })",
+          "new": "              async (source) => {\n                // tar may stop before the gzip trailer. Keep the checksum\n                // stream alive, then drain it before pipeline can complete.\n                await tar.extract({\n                  input: source.iterator({ destroyOnReturn: false }),\n                  strip: 1,\n                  cwd: tarExtractDir,\n                  filter: isValid,\n                  onwarn\n                })\n                const chunks = source[Symbol.asyncIterator]()\n                while (!(await chunks.next()).done) {\n                  // ShaSum must see every downloaded byte, including padding.\n                }\n              }"
+        }
+      ]
+    }
+  }
+}

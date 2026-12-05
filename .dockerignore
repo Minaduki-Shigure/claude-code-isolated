@@ -11,6 +11,7 @@
 !scripts/export-preferences.py
 !scripts/gateway-entrypoint.sh
 !scripts/upstream.py
+!scripts/npm_tar8_migration.json
 !dist/
 !dist/claude
 !dist/build-inputs.json

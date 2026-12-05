@@ -85,13 +85,7 @@ class ReleaseInputsTests(unittest.TestCase):
 
 class NpmSecurityPatchTests(unittest.TestCase):
     def setUp(self):
-        self.tar_source = "class UnpackSync extends Unpack {\n    sync = true;\n}\n"
-        fixed = self.tar_source.replace("    sync = true;\n", "    sync = true;\n"
-            "    // Backport of upstream 73b352e: synchronous work never increments PENDING.\n"
-            "    [UNPEND]() { }\n")
-        hashes = (hashlib.sha256(self.tar_source.encode()).hexdigest(),
-                  hashlib.sha256(fixed.encode()).hexdigest())
-        mock = patch.object(upstream, "TAR_BACKPORT_FILES", {p: hashes for p in upstream.TAR_BACKPORT_FILES})
+        mock = patch.object(upstream, "prepare_tar_migration", return_value=({}, {}))
         mock.start()
         self.addCleanup(mock.stop)
 
@@ -114,8 +108,8 @@ class NpmSecurityPatchTests(unittest.TestCase):
             current, patch = npm / "node_modules" / name, patches / name
             current.mkdir(parents=True)
             patch.mkdir(parents=True)
-            version = asset["version"] if newer else {"brace-expansion": "5.0.9", "undici": "6.28.1", "tar": "7.5.22"}[name]
-            if newer:
+            version = asset["version"] if newer and name != "tar" else {"brace-expansion": "5.0.9", "undici": "6.28.1", "tar": "7.5.22"}[name]
+            if newer and name != "tar":
                 version = ".".join(version.split(".")[:2] + ["999"])
             metadata = {"name": name, "version": version}
             (current / "package.json").write_text(json.dumps(metadata))
@@ -123,11 +117,6 @@ class NpmSecurityPatchTests(unittest.TestCase):
             if wrong_deps:
                 metadata["dependencies"] = {"unexpected": "^1"}
             (patch / "package.json").write_text(json.dumps(metadata))
-            if name == "tar":
-                for rel in upstream.TAR_BACKPORT_FILES:
-                    path = patch / rel
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_text(self.tar_source)
         return npm, patches
 
     def test_patches_installed_versions_and_lock_metadata_together(self):
@@ -149,18 +138,6 @@ class NpmSecurityPatchTests(unittest.TestCase):
                 entry = lock["packages"]["node_modules/" + name]
                 self.assertEqual(entry["version"], asset["version"])
                 self.assertEqual(entry["integrity"], asset["integrity"])
-            for rel, hashes in upstream.TAR_BACKPORT_FILES.items():
-                self.assertEqual(upstream.sha256(npm / "node_modules/tar" / rel), hashes[1])
-
-    def test_tar_backport_rejects_changed_files_before_writing_either_module(self):
-        with tempfile.TemporaryDirectory() as temp:
-            _, patches = self.tree(Path(temp))
-            root = patches / "tar"
-            (root / "dist/esm/unpack.js").write_text("unexpected package contents")
-            with self.assertRaisesRegex(ValueError, "Unexpected tar backport input"):
-                upstream.apply_tar_backport(root)
-            self.assertEqual((root / "dist/commonjs/unpack.js").read_text(), self.tar_source)
-
     def test_newer_dependencies_are_never_downgraded(self):
         with tempfile.TemporaryDirectory() as temp:
             npm, patches = self.tree(Path(temp), newer=True)
@@ -168,13 +145,68 @@ class NpmSecurityPatchTests(unittest.TestCase):
                 upstream.apply_npm_patches(npm, patches)
             for name in upstream.NPM_SECURITY_PATCHES:
                 installed = json.loads((npm / "node_modules" / name / "package.json").read_text())
-                self.assertTrue(installed["version"].endswith(".999"))
+                if name == "tar":
+                    self.assertEqual(installed["version"], "8.1.3")
+                else:
+                    self.assertTrue(installed["version"].endswith(".999"))
 
     def test_unexpected_dependency_graph_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             npm, patches = self.tree(Path(temp), wrong_deps=True)
             with self.assertRaisesRegex(ValueError, "transitive requirements"):
                 upstream.apply_npm_patches(npm, patches)
+
+
+class TarConsumerMigrationTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        for rel in upstream.TAR_CONSUMER_PACKAGES:
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"name": "npm" if rel == "package.json" else "fixture",
+                "version": "11.21.3", "dependencies": {"tar": "^7.5.22"}}))
+        self.source = self.root / "consumer.js"
+        self.source.write_text("old consumer\n")
+        self.spec = {"sources": ["https://example.invalid/reviewed-change"], "files": {
+            "consumer.js": {"before_sha256": upstream.sha256(self.source),
+                "after_sha256": hashlib.sha256(b"new consumer\n").hexdigest(),
+                "replacements": [{"old": "old consumer", "new": "new consumer"}]}}}
+
+    def test_preflight_does_not_write_and_updates_tar_requirements(self):
+        files, record = upstream.prepare_tar_migration(self.root, self.spec)
+        self.assertEqual(self.source.read_text(), "old consumer\n")
+        self.assertEqual(files[self.source], "new consumer\n")
+        for rel in upstream.TAR_CONSUMER_PACKAGES:
+            self.assertEqual(json.loads(files[self.root / rel])["dependencies"]["tar"], "^8.1.3")
+        self.assertEqual(record["files"]["consumer.js"], self.spec["files"]["consumer.js"]["after_sha256"])
+
+    def test_changed_consumer_or_output_hash_is_rejected(self):
+        for field in ("before_sha256", "after_sha256"):
+            spec = copy.deepcopy(self.spec)
+            spec["files"]["consumer.js"][field] = "0" * 64
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                upstream.prepare_tar_migration(self.root, spec)
+        self.assertEqual(self.source.read_text(), "old consumer\n")
+
+    def test_unreviewed_npm_version_is_rejected(self):
+        path = self.root / "package.json"
+        data = json.loads(path.read_text()); data["version"] = "11.21.4"
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "bundle changed"):
+            upstream.prepare_tar_migration(self.root, self.spec)
+
+    def test_unknown_lockfile_is_rejected(self):
+        (self.root / "package-lock.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "lockfile"):
+            upstream.prepare_tar_migration(self.root, self.spec)
+
+    def test_symlink_consumer_is_rejected(self):
+        actual = self.root / "actual.js"
+        self.source.rename(actual); self.source.symlink_to(actual)
+        with self.assertRaisesRegex(ValueError, "consumer input"):
+            upstream.prepare_tar_migration(self.root, self.spec)
 
 
 if __name__ == "__main__":

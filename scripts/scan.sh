@@ -46,6 +46,4 @@ test -s "$report"
 jq '[.Results[]?.Vulnerabilities[]?] | group_by(.Severity) | map({severity: .[0].Severity, count: length})' \
     "$report"
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-gate_args=(--image "$image" --report "$report" --output "$decision")
-if [[ -n "${3:-}" ]]; then gate_args+=(--integration "$3"); fi
-python3 "$script_dir/vulnerability_gate.py" "${gate_args[@]}"
+python3 "$script_dir/vulnerability_gate.py" --image "$image" --report "$report" --output "$decision"
