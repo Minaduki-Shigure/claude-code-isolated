@@ -50,11 +50,12 @@ function archive (entries) {
 
 async function main () {
   const checks = [];
+  const checkpoint = name => { checks.push(name); console.error("PASS npm fixture: " + name); };
   const resolved = npmRequire.resolve('tar');
   assert.ok(resolved.startsWith(npmRoot + path.sep));
   assert.equal(npmRequire('tar/package.json').version, '8.1.3');
   assert.equal(path.relative(npmRoot, resolved), 'node_modules/tar/dist/commonjs/server/index.min.js');
-  checks.push('npm-tar-public-default-entry');
+  checkpoint('npm-tar-public-default-entry');
 
   const normal = mkdir('normal');
   const body = 'ordinary extraction still works\n';
@@ -68,7 +69,7 @@ async function main () {
   assert.ok(warnings.includes('TAR_ENTRY_ERROR'));
   tar.extractSync({ input: ordinary, cwd: syncDir });
   assert.equal(fs.readFileSync(path.join(syncDir, 'ordinary.txt'), 'utf8'), body);
-  checks.push('npm-tar-default-extraction-and-error-completion');
+  checkpoint('npm-tar-default-extraction-and-error-completion');
 
   // Both link entries remain within this disposable fixture. The second link
   // must be rejected because the first changes how its parent traversal resolves.
@@ -81,7 +82,7 @@ async function main () {
   assert.ok(linkWarnings.length > 0, 'escaping symlink should report a warning');
   assert.equal(fs.existsSync(path.join(safe, 'escape')), false);
   assert.throws(() => fs.lstatSync(path.join(safe, 'escape')), { code: 'ENOENT' });
-  checks.push('npm-tar-symlink-chain-contained');
+  checkpoint('npm-tar-symlink-chain-contained');
 
   const packageDir = mkdir('package');
   const consumer = mkdir('consumer');
@@ -140,25 +141,25 @@ async function main () {
   assert.ok(packed[0].files.some(file => file.path === 'bin.js' && (file.mode & 0o111)));
   assert.equal(path.basename(packed[0].filename), packed[0].filename);
   const tarball = path.join(packageDir, packed[0].filename);
-  checks.push('npm-offline-pack-contents-and-bin-mode');
+  checkpoint('npm-offline-pack-contents-and-bin-mode');
   await npm(consumer, ['install', tarball]);
   const installed = path.join(consumer, 'node_modules', manifest.name);
   assert.equal(createRequire(path.join(consumer, 'package.json'))(manifest.name), 'offline-install-ok');
   assert.equal(fs.existsSync(path.join(installed, 'script-ran')), false);
   assert.equal(json(path.join(consumer, 'package-lock.json')).packages['node_modules/' + manifest.name].version, '1.0.0');
-  checks.push('npm-offline-install-lockfile-and-no-lifecycle');
+  checkpoint('npm-offline-install-lockfile-and-no-lifecycle');
   await npm(consumer, ['ci']);
   assert.equal(fs.readFileSync(path.join(installed, 'index.js'), 'utf8'), 'module.exports = "offline-install-ok";\n');
   assert.equal(fs.existsSync(path.join(installed, 'script-ran')), false);
   const executable = await npm(consumer, ['exec', '--', 'isolation-probe-bin']);
   assert.ok(executable.stdout.includes('offline-bin-ok'));
-  checks.push('npm-offline-ci-and-exec-bin');
+  checkpoint('npm-offline-ci-and-exec-bin');
 
   fs.writeFileSync(path.join(packageDir, 'index.js'), 'module.exports = "updated-package";\n');
   const diff = await npm(consumer, ['diff', '--diff=' + installed, '--diff=' + packageDir]);
   assert.ok(diff.stdout.includes('-module.exports = "offline-install-ok";'), diff.stdout);
   assert.ok(diff.stdout.includes('+module.exports = "updated-package";'), diff.stdout);
-  checks.push('npm-offline-diff-installed-package');
+  checkpoint('npm-offline-diff-installed-package');
 
   const rawPackage = archive([
     { path: 'package/package.json', type: 'File', content: JSON.stringify(manifest) },
@@ -212,7 +213,7 @@ async function main () {
   await pacote.extract(origin + '/good.tgz', mkdir('integrity-good'), { ...options, integrity: sri(whole) });
   await assert.rejects(pacote.extract(origin + '/bad.tgz', mkdir('integrity-bad'),
     { ...options, integrity: sri(rawPackage) }), { code: 'EINTEGRITY' });
-  checks.push('npm-pacote-consumes-delayed-tail-and-checks-integrity');
+  checkpoint('npm-pacote-consumes-delayed-tail-and-checks-integrity');
 
   // Pre-fill only this private cache from the loopback fixture; the real npm
   // command below remains offline and must not make another HTTP request.
@@ -224,7 +225,7 @@ async function main () {
   assert.equal(requests.length, requestsBeforeStage, 'offline stage should use private cache');
   const stageFile = path.join(stageDir, `${manifest.name}-${manifest.version}-${stageId}.tgz`);
   assert.deepEqual(fs.readFileSync(stageFile), fs.readFileSync(tarball));
-  checks.push('npm-offline-stage-download-manifest');
+  checkpoint('npm-offline-stage-download-manifest');
 
   const gypScript = npmRequire.resolve('node-gyp/bin/node-gyp.js');
   const localHeaders = path.join(root, 'headers.tar.gz');
@@ -232,14 +233,14 @@ async function main () {
   await run(gypScript, root, ['install', '--target=24.23.0', '--tarball=' + localHeaders,
     '--devdir=' + mkdir('headers-local')]);
   assert.equal(fs.readFileSync(path.join(root, 'headers-local/24.23.0/include/node/node.h'), 'utf8'), '/* fixture header */\n');
-  checks.push('npm-node-gyp-local-headers');
+  checkpoint('npm-node-gyp-local-headers');
   await run(gypScript, root, ['install', '--target=24.23.0', '--dist-url=' + origin + '/good',
     '--devdir=' + mkdir('headers-stream')]);
   assert.equal(fs.readFileSync(path.join(root, 'headers-stream/24.23.0/include/node/node.h'), 'utf8'), '/* fixture header */\n');
   const rejected = await run(gypScript, root, ['install', '--target=24.23.0', '--dist-url=' + origin + '/bad',
     '--devdir=' + mkdir('headers-rejected')], {}, 1);
   assert.ok(rejected.stderr.includes('not match remote'), rejected.stderr);
-  checks.push('npm-node-gyp-delayed-stream-and-checksum-rejection');
+  checkpoint('npm-node-gyp-delayed-stream-and-checksum-rejection');
 
   return { checks, npm_version: json(path.join(npmRoot, 'package.json')).version,
     tar_version: npmRequire('tar/package.json').version,
