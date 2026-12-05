@@ -710,9 +710,10 @@ else:
                 ]) + ", check=True, timeout=12)\n", "npm-security")
             summary["npm_undici_version"] = npm_security["undici_version"]
             _, tar_security = probe(
-                "import subprocess, sys\nresult=subprocess.run(" + repr([
+                "import os, subprocess, sys\nresult=subprocess.run(" + repr([
                     "node", "-e", (ROOT / "tests/npm_tar_probe.cjs").read_text()
-                ]) + ", capture_output=True, text=True, timeout=50)\n"
+                ]) + ", capture_output=True, text=True, timeout=50, "
+                "env=dict(os.environ, NPM_TAR_PROBE_WORKSPACE='/workspace'))\n"
                 "print(result.stdout, end='')\nprint(result.stderr, file=sys.stderr, end='')\n"
                 "raise SystemExit(result.returncode)\n", "npm-tar")
             summary["npm_tar_verification"] = tar_security

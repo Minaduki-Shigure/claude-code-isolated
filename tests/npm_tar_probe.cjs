@@ -14,6 +14,10 @@ const npmRoot = path.resolve(process.argv[2] || '/usr/local/lib/node_modules/npm
 const npmRequire = createRequire(path.join(npmRoot, 'package.json'));
 const tar = npmRequire('tar');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'npm-tar-probe-'));
+// Docker tmpfs may prohibit exec. Real project binaries run in /workspace;
+// the integration harness supplies its disposable workspace explicitly.
+const projectRoot = fs.mkdtempSync(path.join(
+  process.env.NPM_TAR_PROBE_WORKSPACE || os.tmpdir(), 'npm-tar-project-'));
 const children = new Set();
 const sockets = new Set();
 const timers = new Set();
@@ -25,14 +29,15 @@ const deadline = setTimeout(() => {
   for (const socket of sockets) socket.destroy();
   if (server) server.close();
   fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(projectRoot, { recursive: true, force: true });
   process.exit(2);
 }, 45000);
 const hash = (data, algorithm = 'sha256', encoding = 'hex') =>
   crypto.createHash(algorithm).update(data).digest(encoding);
 const sri = data => 'sha512-' + hash(data, 'sha512', 'base64');
 const json = file => JSON.parse(fs.readFileSync(file, 'utf8'));
-const mkdir = name => {
-  const directory = path.join(root, name);
+const mkdir = (name, base = root) => {
+  const directory = path.join(base, name);
   fs.mkdirSync(directory, { recursive: true });
   return directory;
 };
@@ -84,8 +89,8 @@ async function main () {
   assert.throws(() => fs.lstatSync(path.join(safe, 'escape')), { code: 'ENOENT' });
   checkpoint('npm-tar-symlink-chain-contained');
 
-  const packageDir = mkdir('package');
-  const consumer = mkdir('consumer');
+  const packageDir = mkdir('package', projectRoot);
+  const consumer = mkdir('consumer', projectRoot);
   const home = mkdir('home');
   const cache = mkdir('cache');
   const userconfig = path.join(root, 'user.npmrc');
@@ -146,11 +151,15 @@ async function main () {
   const installed = path.join(consumer, 'node_modules', manifest.name);
   assert.equal(createRequire(path.join(consumer, 'package.json'))(manifest.name), 'offline-install-ok');
   assert.equal(fs.existsSync(path.join(installed, 'script-ran')), false);
+  assert.ok(fs.statSync(path.join(installed, 'bin.js')).mode & 0o111,
+    'installed bin must retain execute permission');
   assert.equal(json(path.join(consumer, 'package-lock.json')).packages['node_modules/' + manifest.name].version, '1.0.0');
   checkpoint('npm-offline-install-lockfile-and-no-lifecycle');
   await npm(consumer, ['ci']);
   assert.equal(fs.readFileSync(path.join(installed, 'index.js'), 'utf8'), 'module.exports = "offline-install-ok";\n');
   assert.equal(fs.existsSync(path.join(installed, 'script-ran')), false);
+  assert.ok(fs.statSync(path.join(installed, 'bin.js')).mode & 0o111,
+    'ci-installed bin must retain execute permission');
   const executable = await npm(consumer, ['exec', '--', 'isolation-probe-bin']);
   assert.ok(executable.stdout.includes('offline-bin-ok'));
   checkpoint('npm-offline-ci-and-exec-bin');
@@ -259,4 +268,5 @@ main().then(result => console.log(JSON.stringify(result))).catch(error => {
   for (const socket of sockets) socket.destroy();
   if (server) server.close();
   fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(projectRoot, { recursive: true, force: true });
 });
