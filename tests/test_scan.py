@@ -15,6 +15,7 @@ SCANNER = (
     "62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969"
 )
 IMAGE = "example.invalid/runtime@sha256:" + "a" * 64
+OS_TARGET = {"Class": "os-pkgs", "Type": "debian", "Target": "/input/image.tar (debian 12)"}
 FAKE_COMMAND = r'''
 import json
 import os
@@ -72,7 +73,7 @@ class ScannerDownloadTests(unittest.TestCase):
         self.environment.update({
             "PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", ""),
             "SCAN_TEST_ROOT": str(self.root),
-            "SCAN_TEST_REPORT": json.dumps({"Results": [{"Vulnerabilities": []}]}),
+            "SCAN_TEST_REPORT": json.dumps({"Results": [OS_TARGET]}),
         })
 
     def run_scan(self, **overrides):
@@ -138,7 +139,7 @@ class ScannerDownloadTests(unittest.TestCase):
         for severity in ("HIGH", "CRITICAL"):
             with self.subTest(severity=severity):
                 (self.root / "calls.jsonl").unlink(missing_ok=True)
-                report = {"Results": [{"Vulnerabilities": [
+                report = {"Results": [{**OS_TARGET, "Vulnerabilities": [
                     {"VulnerabilityID": "TEST-FIXABLE", "Severity": severity, "FixedVersion": "2"},
                 ]}]}
                 result = self.run_scan(SCAN_TEST_CACHED="1", SCAN_TEST_REPORT=json.dumps(report))
@@ -149,7 +150,7 @@ class ScannerDownloadTests(unittest.TestCase):
                 self.assertEqual(saved, report, "retain the failing report for diagnosis")
 
     def test_unfixed_high_findings_remain_in_report_without_changing_gate(self):
-        report = {"Results": [{"Vulnerabilities": [
+        report = {"Results": [{**OS_TARGET, "Vulnerabilities": [
             {"VulnerabilityID": "TEST-UNFIXED", "Severity": "HIGH"},
             {"VulnerabilityID": "TEST-MEDIUM", "Severity": "MEDIUM", "FixedVersion": "2"},
         ]}]}
@@ -179,6 +180,13 @@ class ScannerDownloadTests(unittest.TestCase):
         result = self.run_scan(SCAN_TEST_CACHED="1", SCAN_TEST_REPORT="not json")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.calls(["sleep"]), [])
+        self.assert_scanner_boundary()
+
+    def test_empty_scan_cannot_promote_an_image(self):
+        result = self.run_scan(SCAN_TEST_CACHED="1", SCAN_TEST_REPORT='{"Results":[]}')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing Debian OS package target", result.stderr)
+        self.assertFalse((self.root / "dist/gate-runtime.json").exists())
         self.assert_scanner_boundary()
 
 

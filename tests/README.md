@@ -8,8 +8,10 @@ acquisition is retried; scans and the vulnerability gate are not retried. These
 tests do not start containers or access a registry.
 
 The gate tests verify that every fixable HIGH/CRITICAL finding blocks release,
-including the CVE previously accepted as a tar backport. Raw reports remain
-unchanged. Migration tests reject changed consumers, mismatched output hashes,
+including the CVE previously accepted as a tar backport. Both images require
+a Debian OS package target in the Trivy report. Empty results, language-only
+reports and malformed finding lists fail the gate. Raw reports remain unchanged.
+Migration tests reject changed consumers, mismatched output hashes,
 unreviewed npm versions, symlinks and unknown bundled lockfiles.
 
 Run the integration test against the exact candidate digests published by

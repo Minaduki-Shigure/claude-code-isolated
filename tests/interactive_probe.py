@@ -104,6 +104,17 @@ def sdk_preferences(startup):
         selector.close()
 
 
+def visible_text(rows):
+    """Normalize only the current screen's UI labels, never exported values."""
+    return re.sub(r"\s+", "", "\n".join(rows)).casefold()
+
+
+def effort_menu_visible(rows):
+    # Claude Code 2.1.345 changed "Tab to toggle" to "tab to toggle".
+    text = visible_text(rows)
+    return "tabtotoggle" in text and "ultracode" in text
+
+
 def dynamic_preferences():
     """Exercise native commands, including Max's otherwise session-only value."""
     master, slave = pty.openpty()
@@ -120,7 +131,10 @@ def dynamic_preferences():
         return re.sub(r"\s+", "", ansi.sub("", output.decode(errors="replace")))
 
     def current_text():
-        return re.sub(r"\s+", "", "\n".join(screen.display))
+        return visible_text(screen.display)
+
+    def effort_menu_open():
+        return effort_menu_visible(screen.display)
 
     def pump(seconds=0.05):
         if select.select([master], [], [], seconds)[0]:
@@ -155,7 +169,7 @@ def dynamic_preferences():
         return previous
 
     try:
-        until(lambda: "ClaudeCode" in current_text() and SELECTION.exists())
+        until(lambda: "claudecode" in current_text() and SELECTION.exists())
         until(lambda: selected().get("permissionMode") == "auto" and
               selected().get("ultracode") is True)
         # Validate observed native mode after each switch; never infer by counting
@@ -168,7 +182,7 @@ def dynamic_preferences():
         command("/effort ultracode on")
         until(lambda: selected().get("ultracode") is True)
         previous = command("/effort")
-        until(lambda: "Tabtotoggle" in current_text() and "Ultracode" in current_text())
+        until(effort_menu_open)
         os.write(master, b"\t")
         time.sleep(0.2)
         assert selected()["ultracode"] is True, "Preview changed committed preference"
@@ -176,11 +190,11 @@ def dynamic_preferences():
         # Drain the canceled menu before opening another one. Without this,
         # current_text() can still contain the old menu and satisfy the next
         # wait before the new dialog is ready to receive Tab/Enter.
-        until(lambda: "Tabtotoggle" not in current_text() and
+        until(lambda: "tabtotoggle" not in current_text() and
               "automodeon" in current_text())
         assert selected()["ultracode"] is True, "Cancel changed committed preference"
         previous = command("/effort")
-        until(lambda: "Tabtotoggle" in current_text() and "Ultracode" in current_text())
+        until(effort_menu_open)
         os.write(master, b"\t")
         time.sleep(0.15)
         os.write(master, b"\r")
@@ -195,7 +209,7 @@ def dynamic_preferences():
         # current frame after resize; the final change is followed by fast exit.
         original_model = selected()["model"]
         previous = command("/model")
-        until(lambda: "Selectmodel" in current_text())
+        until(lambda: "selectmodel" in current_text())
         # Select the next visible native menu entry, then exercise a specific
         # older model via the same command's supported free-form argument.
         os.write(master, b"\x1b[B")
@@ -203,23 +217,23 @@ def dynamic_preferences():
         os.write(master, b"\r")
         until(lambda: selected()["model"] != original_model)
         previous = command("/model claude-opus-4-8")
-        until(lambda: "SetmodeltoOpus4.8" in current_text())
+        until(lambda: "setmodeltoopus4.8" in current_text())
         until(lambda: selected().get("model") == "claude-opus-4-8")
         previous = command("/effort")
-        until(lambda: "Tabtotoggle" in current_text() and "Ultracode" in current_text())
+        until(effort_menu_open)
         for _ in range(4):
             os.write(master, b"\x1b[D")
             time.sleep(0.05)
         os.write(master, b"\r")
-        until(lambda: "Seteffortleveltolow" in current_text())
+        until(lambda: "seteffortleveltolow" in current_text())
         until(lambda: selected().get("effort") == "low")
         previous = command("/effort")
-        until(lambda: "Tabtotoggle" in current_text() and "Ultracode" in current_text())
+        until(effort_menu_open)
         for _ in range(4):
             os.write(master, b"\x1b[C")
             time.sleep(0.05)
         os.write(master, b"\r")
-        until(lambda: "Seteffortleveltomax" in current_text())
+        until(lambda: "seteffortleveltomax" in current_text())
         # Exit as soon as native UI confirms Max, without waiting for the
         # asynchronous status-line snapshot or adding a refresh grace period.
         command("/exit")
