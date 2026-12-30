@@ -58,8 +58,11 @@ async function main () {
   const checkpoint = name => { checks.push(name); console.error("PASS npm fixture: " + name); };
   const resolved = npmRequire.resolve('tar');
   assert.ok(resolved.startsWith(npmRoot + path.sep));
-  assert.equal(npmRequire('tar/package.json').version, '8.1.3');
-  assert.equal(path.relative(npmRoot, resolved), 'node_modules/tar/dist/commonjs/server/index.min.js');
+  assert.equal(npmRequire('tar/package.json').version, '8.2.3');
+  assert.equal(path.relative(npmRoot, resolved), 'node_modules/tar/dist/commonjs/index.min.js');
+  // Match the actual CommonJS entry shipped in the integrity-checked release.
+  assert.equal(hash(fs.readFileSync(resolved)),
+    '5d9dabcc58750de6d133b2943d3c96a8ceeac630846994bc383dbbf26be96c26');
   checkpoint('npm-tar-public-default-entry');
 
   const normal = mkdir('normal');

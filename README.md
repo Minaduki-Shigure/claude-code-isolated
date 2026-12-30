@@ -287,7 +287,7 @@ proxy and the small firewall/init dependencies. Model credentials and project
 files are never in the build context.
 
 The Node base's npm bundle currently needs `brace-expansion` 5.0.12,
-`undici` 6.29.1 and `tar` 8.1.3. CI downloads official npm tarballs with pinned
+`undici` 6.29.1 and `tar` 8.2.3. CI downloads official npm tarballs with pinned
 SHA-512 integrity values. The tar package is installed unchanged, including its
 normal bundled entry points; no vulnerability is exempted from the scan gate.
 Other dependencies retain their same-major, no-downgrade checks.
@@ -306,7 +306,8 @@ this is a local compatibility patch, not an official npm release. The exact
 sources, file hashes and installed dependency changes are recorded at
 `/usr/local/share/claude-isolation/npm-security-repairs.json`.
 
-Candidate tests use normal package resolution and actual npm commands. They
+Candidate tests verify the SHA-256 of the CommonJS entry that npm actually
+loads from tar and exercise real npm commands. They
 cover pack/install/ci/exec/diff, staged package inspection, bin permissions,
 local and streamed node-gyp headers, and complete-download integrity checks.
 They also retain the undici excessive-content-encoding/early-close regression.

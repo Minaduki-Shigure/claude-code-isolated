@@ -146,9 +146,18 @@ class NpmSecurityPatchTests(unittest.TestCase):
             for name in upstream.NPM_SECURITY_PATCHES:
                 installed = json.loads((npm / "node_modules" / name / "package.json").read_text())
                 if name == "tar":
-                    self.assertEqual(installed["version"], "8.1.3")
+                    self.assertEqual(installed["version"], "8.2.3")
                 else:
                     self.assertTrue(installed["version"].endswith(".999"))
+
+    def test_stale_tar_archive_is_rejected_before_install(self):
+        with tempfile.TemporaryDirectory() as temp:
+            npm, patches = self.tree(Path(temp))
+            (patches / "tar/package.json").write_text(json.dumps({"name": "tar", "version": "8.1.3"}))
+            with self.assertRaisesRegex(ValueError, "Invalid verified npm patch: tar"):
+                upstream.apply_npm_patches(npm, patches)
+            installed = json.loads((npm / "node_modules/tar/package.json").read_text())
+            self.assertEqual(installed["version"], "7.5.22")
 
     def test_unexpected_dependency_graph_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -179,7 +188,7 @@ class TarConsumerMigrationTests(unittest.TestCase):
         self.assertEqual(self.source.read_text(), "old consumer\n")
         self.assertEqual(files[self.source], "new consumer\n")
         for rel in upstream.TAR_CONSUMER_PACKAGES:
-            self.assertEqual(json.loads(files[self.root / rel])["dependencies"]["tar"], "^8.1.3")
+            self.assertEqual(json.loads(files[self.root / rel])["dependencies"]["tar"], "^8.2.3")
         self.assertEqual(record["files"]["consumer.js"], self.spec["files"]["consumer.js"]["after_sha256"])
 
     def test_changed_consumer_or_output_hash_is_rejected(self):

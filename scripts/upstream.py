@@ -42,9 +42,9 @@ NPM_SECURITY_PATCHES = {
         "integrity": "sha512-EvRlUt/QqAEvXdQeRMYUfwOQsfzpDztykrG2owGEE/rBOBoYv9uF39ZzsNDh4lTFHhTr2XOZjKkYgueD12ZmGA==",
     },
     "tar": {
-        "version": "8.1.3",
-        "url": "https://registry.npmjs.org/tar/-/tar-8.1.3.tgz",
-        "integrity": "sha512-fHIMw03Uyq1N9ZKZhNjz3lEgr/vvZ8FtkVMxkXVSNFnNGZiSeEelLsP3RkVEq8kZbyT7u8schJSKAuMZpyOIEg==",
+        "version": "8.2.3",
+        "url": "https://registry.npmjs.org/tar/-/tar-8.2.3.tgz",
+        "integrity": "sha512-we+Kl9CewW7UKfWyucbG0RaTM19pAroyV7nb1+/nW39rv04rj3Re08IAdsSACxGDbQLWbwTDuToWT0nWVJHBeQ==",
     },
 }
 
@@ -83,7 +83,7 @@ def prepare_tar_migration(npm_root, migration=None):
         package = json.loads(path.read_text())
         if not package.get("dependencies", {}).get("tar", "").startswith("^7."):
             raise ValueError(f"Unexpected npm tar dependency requirement: {rel}")
-        package["dependencies"]["tar"] = "^8.1.3"
+        package["dependencies"]["tar"] = "^" + NPM_SECURITY_PATCHES["tar"]["version"]
         replacements[path] = json.dumps(package, indent=2) + "\n"
     # Official npm 11.21.3 has no bundled lockfiles. Do not leave unknown
     # dependency graph/lock metadata inconsistent with the reviewed migration.
@@ -300,7 +300,7 @@ def apply_npm_patches(npm_root, patch_dir):
         if fixed.get("name") != name or fixed.get("version") != asset["version"]:
             raise ValueError(f"Invalid verified npm patch: {name}")
         have, wanted = tuple(map(int, before.split("."))), tuple(map(int, asset["version"].split(".")))
-        tar_migration = name == "tar" and before in ("7.5.22", "7.5.24") and wanted == (8, 1, 3)
+        tar_migration = name == "tar" and before in ("7.5.22", "7.5.24") and wanted == (8, 2, 3)
         if name == "tar" and not tar_migration:
             raise ValueError("Unexpected bundled tar version; review consumer migration")
         if have[0] != wanted[0] and not tar_migration:
