@@ -109,10 +109,14 @@ def write_selection(update, clear_effort=False):
         raise ValueError("clear_effort must be boolean")
     state_fd = _open_directory(STATE_DIRECTORY)
     try:
-        lock_fd = os.open(
-            LOCK_NAME, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
-            0o600, dir_fd=state_fd,
-        )
+        # A concurrent first open with O_CREAT can report ENOENT on macOS.
+        # Elect one creator and have subsequent writers open the same lock.
+        flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+        try:
+            lock_fd = os.open(LOCK_NAME, flags | os.O_CREAT | os.O_EXCL,
+                              0o600, dir_fd=state_fd)
+        except FileExistsError:
+            lock_fd = os.open(LOCK_NAME, flags, dir_fd=state_fd)
         with os.fdopen(lock_fd, "r+b") as lock:
             _regular_file(os.fstat(lock.fileno()))
             _acquire_lock(lock.fileno())
